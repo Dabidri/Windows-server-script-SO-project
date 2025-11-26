@@ -1,0 +1,153 @@
+Import-Module ActiveDirectory
+
+# --- 1. VARIABLES DE CONFIGURACIÓN ---
+$DomainDN  = "DC=usco,DC=com"
+$PasswordRaw = "S00-usc0:.,"
+$Password  = ConvertTo-SecureString $PasswordRaw -AsPlainText -Force
+
+# Nombres de las Unidades Organizativas (OUs)
+$NameOU_Rectoria = "Rectoria"
+$NameOU_TH       = "TH"
+$NameOU_Software = "Software"
+
+# Nombres de los Grupos de Seguridad (Para permisos de carpetas compartidas)
+$Grp_Rectoria = "G_Rectoria"
+$Grp_TH       = "G_TH"
+$Grp_Software = "G_Software"
+
+# --- 2. PREPARACIÓN DEL ENTORNO (Crear OUs y Grupos si no existen) ---
+Write-Host "--- Verificando y Creando Estructura de OUs y Grupos ---" -ForegroundColor Cyan
+
+# Función auxiliar para crear OU y Grupo
+function Setup-Area ($AreaName, $GroupName) {
+    # Crear OU
+    try {
+        New-ADOrganizationalUnit -Name $AreaName -Path $DomainDN -ErrorAction Stop
+        Write-Host "[OK] OU '$AreaName' creada." -ForegroundColor Green
+    } catch {
+        Write-Host "[INFO] La OU '$AreaName' ya existe." -ForegroundColor Yellow
+    }
+
+    # Crear Grupo dentro de esa OU
+    $OUPath = "OU=$AreaName,$DomainDN"
+    try {
+        New-ADGroup -Name $GroupName -GroupScope Global -GroupCategory Security -Path $OUPath -ErrorAction Stop
+        Write-Host "[OK] Grupo '$GroupName' creado en $AreaName." -ForegroundColor Green
+    } catch {
+        Write-Host "[INFO] El Grupo '$GroupName' ya existe." -ForegroundColor Yellow
+    }
+}
+
+Setup-Area $NameOU_Rectoria $Grp_Rectoria
+Setup-Area $NameOU_TH $Grp_TH
+Setup-Area $NameOU_Software $Grp_Software
+
+
+# --- 3. CREACIÓN AUTOMÁTICA DE 50 USUARIOS (Usuario01 a Usuario50) ---
+Write-Host "`n--- Iniciando creación de usuarios 01 al 50 ---" -ForegroundColor Cyan
+
+for ($i = 1; $i -le 50; $i++) {
+    # Formatear número con cero a la izquierda (01, 02... 50)
+    $NumStr = "{0:D2}" -f $i
+    $UserName = "Usuario$NumStr"
+    $UserUPN  = "$UserName@usco.com"
+
+    # Determinar Área según el rango solicitado
+    if ($i -le 10) {
+        $TargetOUName = $NameOU_Rectoria
+        $TargetGroup  = $Grp_Rectoria
+    }
+    elseif ($i -le 30) {
+        $TargetOUName = $NameOU_TH
+        $TargetGroup  = $Grp_TH
+    }
+    else { # 31 al 50
+        $TargetOUName = $NameOU_Software
+        $TargetGroup  = $Grp_Software
+    }
+
+    $TargetPath = "OU=$TargetOUName,$DomainDN"
+
+    # Crear Usuario y Agregar al Grupo
+    try {
+        # Verificar si existe
+        if (-not (Get-ADUser -Filter "SamAccountName -eq '$UserName'" -ErrorAction SilentlyContinue)) {
+            
+            # CMDLET OBLIGATORIO: New-ADUser
+            New-ADUser -Name $UserName `
+                       -SamAccountName $UserName `
+                       -UserPrincipalName $UserUPN `
+                       -Path $TargetPath `
+                       -AccountPassword $Password `
+                       -Enabled $true `
+                       -ChangePasswordAtLogon $false `
+                       -Description "Usuario del área $TargetOUName"
+
+            # CMDLET OBLIGATORIO: Add-ADGroupMember
+            Add-ADGroupMember -Identity $TargetGroup -Members $UserName
+
+            Write-Host "Creado: $UserName -> $TargetOUName (Grupo: $TargetGroup)" -ForegroundColor Green
+        } else {
+            Write-Host "Saltado: $UserName ya existe." -ForegroundColor DarkGray
+        }
+    }
+    catch {
+        Write-Host "ERROR creando $UserName : $_" -ForegroundColor Red
+    }
+}
+
+
+# --- 4. PARTE INTERACTIVA (Agregar más usuarios) ---
+Write-Host "`n--- Fase de creación automática finalizada ---" -ForegroundColor Cyan
+
+do {
+    Write-Host "`n¿Desea agregar un usuario adicional manualmente? (Contemplar más usuarios)" -ForegroundColor Yellow
+    $respuesta = Read-Host "Escriba 'S' para Sí, cualquier otra tecla para salir"
+
+    if ($respuesta -eq 'S' -or $respuesta -eq 's') {
+        
+        # Solicitar datos
+        $NewName = Read-Host "Ingrese el nombre del nuevo usuario (Ej: Usuario51)"
+        
+        Write-Host "Seleccione el área (OU) para $NewName:"
+        Write-Host "1. Rectoria"
+        Write-Host "2. TH (Talento Humano)"
+        Write-Host "3. Software"
+        $opcion = Read-Host "Opción"
+
+        # Asignar variables según selección
+        $DestinoOU = $null
+        $DestinoGrupo = $null
+
+        switch ($opcion) {
+            "1" { $DestinoOU = $NameOU_Rectoria; $DestinoGrupo = $Grp_Rectoria }
+            "2" { $DestinoOU = $NameOU_TH;       $DestinoGrupo = $Grp_TH }
+            "3" { $DestinoOU = $NameOU_Software; $DestinoGrupo = $Grp_Software }
+            Default { Write-Host "Opción inválida." -ForegroundColor Red; continue }
+        }
+
+        # Crear el usuario manual
+        try {
+            $FinalPath = "OU=$DestinoOU,$DomainDN"
+            
+            New-ADUser -Name $NewName `
+                       -SamAccountName $NewName `
+                       -UserPrincipalName "$NewName@usco.com" `
+                       -Path $FinalPath `
+                       -AccountPassword $Password `
+                       -Enabled $true `
+                       -ChangePasswordAtLogon $false `
+                       -Description "Usuario adicional en $DestinoOU"
+
+            Add-ADGroupMember -Identity $DestinoGrupo -Members $NewName
+
+            Write-Host "EXITO: $NewName creado en $DestinoOU y añadido al grupo $DestinoGrupo" -ForegroundColor Green
+        }
+        catch {
+            Write-Host "ERROR: No se pudo crear el usuario. Detalle: $_" -ForegroundColor Red
+        }
+    }
+
+} while ($respuesta -eq 'S' -or $respuesta -eq 's')
+
+Write-Host "`n--- Proyecto Script Finalizado ---" -ForegroundColor Cyan
